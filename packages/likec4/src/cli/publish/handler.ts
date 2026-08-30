@@ -12,6 +12,7 @@ import k from 'tinyrainbow'
 import { createLikeC4Logger, startTimer } from '../../logger'
 import type { LikeC4Model } from '../../model'
 import { ensureProject } from '../utils'
+import { collectAssets } from './assets'
 import { createGitRunner, readGitProvenance } from './git'
 import { buildPublishPayload } from './payload'
 
@@ -335,11 +336,18 @@ export async function publishHandler(params: PublishHandlerParams): Promise<void
     throw new Error('Nothing to publish; all projects are empty or were skipped')
   }
 
+  // Local icon files are read and inlined before the payload is built: the models handed to
+  // `buildPublishPayload` are the rewritten ones, referencing `asset://<sha256>`.
+  // `--force` reaches the collection here, downgrading a broken asset to a warning exactly as
+  // it downgrades a validation error above.
+  const collected = await collectAssets({ projects, force: params.force, logger })
+
   let payload
   try {
     payload = buildPublishPayload({
       provenance: { ...provenance, root: gitRoot },
-      projects,
+      projects: collected.projects,
+      assets: collected.assets,
     })
   } catch (err) {
     throw explainResolvedSymlinks(err, resolvedSymlinks)
@@ -351,6 +359,10 @@ export async function publishHandler(params: PublishHandlerParams): Promise<void
       k.dim('gzipped')
     }`,
   )
+  const assetCount = Object.keys(collected.assets).length
+  if (assetCount > 0) {
+    logger.info(`${k.dim('assets:')} ${assetCount} ${k.dim('file(s),')} ${humanSize(collected.totalBytes)}`)
+  }
 
   const endpoint = `${baseUrl}${PUBLISH_ENDPOINT}`
   logger.info(`${k.dim('publishing to')} ${k.green(endpoint)}`)

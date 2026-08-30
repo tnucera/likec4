@@ -5,6 +5,8 @@
  * It exists because every other layer is tested against a fake of the layer below, which is
  * how the synthetic `default` project and the dead empty-project guard slipped through.
  */
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
@@ -166,6 +168,42 @@ describe('publish handler (real workspace)', () => {
     expect(payload.projects['importer']?.elements).toEqual({})
     expect(payload.projects['importer']?.views['index']?.nodes).toHaveLength(2)
     expect(logs.warn.join('\n')).not.toMatch(/is empty, skipping/)
+  })
+
+  // The one test that proves the icon walk against what `@likec4/core` really emits, rather
+  // than against a hand-written model: `local-icons` puts the same file behind a specification
+  // element style, an element property and a view rule style override.
+  it('inlines local icons and rewrites every reference', { timeout: 60_000 }, async () => {
+    const workspace = join(fixtures, 'local-icons')
+    createGitRunner.mockReturnValue(gitRunnerFor(workspace))
+
+    await publishHandler({ ...baseArgs, path: workspace })
+
+    const payload = sentPayload()
+    // hash stability against a fixed byte sequence is `assets.spec.ts`'s job - here the digest
+    // is derived from the fixture, so this suite only asserts that the wiring is right
+    const logo = readFileSync(join(workspace, 'logo.svg'))
+    const logoSha256 = createHash('sha256').update(logo).digest('hex')
+    // one file, referenced from several places, is collected once
+    expect(payload.assets).toEqual({
+      [logoSha256]: {
+        filename: 'logo.svg',
+        bytes: logo.toString('base64'),
+      },
+    })
+    const model = payload.projects['.']!
+    const references = JSON.stringify(model).match(/(?:file|asset):\/\/[^"]*/g) ?? []
+    expect(references).not.toHaveLength(0)
+    for (const reference of references) {
+      // every `file://` left in the model is a link the user wrote, never an icon
+      expect(reference).toMatch(/^asset:\/\/|^file:\/\/\/home\/alice\/spec\.pdf$/)
+    }
+    // the specification element style, the element's own `icon`, the view rule override and
+    // the layouted node all carry it
+    expect(references.filter(reference => reference === `asset://${logoSha256}`).length)
+      .toBeGreaterThanOrEqual(3)
+    // the user's `file://` link survived untouched
+    expect(references).toContain('file:///home/alice/spec.pdf')
   })
 
   // `wrapper` owns no `.c4` file - its sources come from `include.paths`, so it never appears

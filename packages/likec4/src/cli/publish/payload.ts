@@ -58,6 +58,22 @@ export type PublishProject = {
   data: LayoutedLikeC4ModelData
 }
 
+/**
+ * A local file the model referenced as an icon, inlined into the payload.
+ *
+ * The server validates exactly this shape and recomputes the digest of `bytes` against the key
+ * it is stored under.
+ */
+export type PublishAsset = {
+  /**
+   * Basename only — never the resolved path, which would leak the publishing machine's
+   * directory layout into the cloud database.
+   */
+  filename: string
+  /** base64 of the file's bytes */
+  bytes: string
+}
+
 /** Request body of `POST /api/publish`. */
 export type PublishPayload = {
   /** `owner/repo` — a safety interlock, the server compares it with the token's workspace */
@@ -68,11 +84,21 @@ export type PublishPayload = {
   commit: GitCommit
   /** keyed by `workspacePath` (see {@link toWorkspacePath}) */
   projects: Record<string, LayoutedLikeC4ModelData>
+  /**
+   * Local icon files, keyed by the lowercase hex sha256 of their bytes, as referenced by
+   * `asset://<sha256>` in the models.
+   *
+   * Absent — not empty — when nothing was collected, so a publish without local icons sends
+   * exactly the body it sent before assets existed.
+   */
+  assets?: Record<string, PublishAsset>
 }
 
 export type BuildPublishPayloadParams = {
   provenance: GitProvenance
   projects: ReadonlyArray<PublishProject>
+  /** see {@link PublishPayload.assets}; an empty record is omitted from the payload */
+  assets?: Record<string, PublishAsset> | undefined
 }
 
 /**
@@ -82,7 +108,7 @@ export type BuildPublishPayloadParams = {
  * overwrite the other, as `projects` is a `Record`), or when a project folder is
  * outside the git root
  */
-export function buildPublishPayload({ provenance, projects }: BuildPublishPayloadParams): PublishPayload {
+export function buildPublishPayload({ provenance, projects, assets }: BuildPublishPayloadParams): PublishPayload {
   const data: Record<string, LayoutedLikeC4ModelData> = {}
   const claimedBy = new Map<string, string>()
 
@@ -98,7 +124,7 @@ export function buildPublishPayload({ provenance, projects }: BuildPublishPayloa
     data[workspacePath] = project.data
   }
 
-  return {
+  const payload: PublishPayload = {
     origin: provenance.origin,
     branch: provenance.branch,
     tag: provenance.tag,
@@ -106,4 +132,10 @@ export function buildPublishPayload({ provenance, projects }: BuildPublishPayloa
     commit: provenance.commit,
     projects: data,
   }
+  // A project with no local icons must produce no `assets` key at all - an empty object would
+  // be a payload shape the previous CLI never sent, for no gain.
+  if (assets && Object.keys(assets).length > 0) {
+    payload.assets = assets
+  }
+  return payload
 }

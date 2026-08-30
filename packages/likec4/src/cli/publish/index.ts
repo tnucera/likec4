@@ -53,7 +53,7 @@ export default function publishCmd(yargs: Argv) {
           },
           'force': {
             boolean: true,
-            desc: 'publish even if the model has validation errors',
+            desc: 'publish even if the model has validation errors or an icon file cannot be read',
           },
           'use-dot': useDotBin,
         })

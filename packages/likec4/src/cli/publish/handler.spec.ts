@@ -3,10 +3,11 @@
  * and error reporting. The language services are faked here - `handler.integration.spec.ts`
  * covers the same handler against real language services and real workspaces on disk.
  */
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { platform } from 'node:process'
+import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { publishHandler } from './handler'
@@ -382,6 +383,72 @@ describe('publish handler', () => {
       await publishHandler({ ...baseArgs, path: link, origin: undefined, sha: undefined })
 
       expect(Object.keys(sentPayload().projects)).toEqual(['alpha'])
+    })
+
+    describe('local icons', () => {
+      /** A model whose single element carries `icon`, and a link that must survive untouched. */
+      function modelWithIcon(id: string, icon: string): MockModelData {
+        return {
+          ...modelWithNodes(id, 1),
+          elements: {
+            sys: { id: 'sys', icon, links: [{ url: 'file:///home/alice/spec.pdf' }] },
+          },
+        }
+      }
+
+      it('inlines the bytes and rewrites the reference to asset://<sha256>', async () => {
+        const iconPath = join(tmp, 'logo.svg')
+        await writeFile(iconPath, '<svg/>')
+        const icon = pathToFileURL(iconPath).toString()
+        mockWorkspace({ alpha: join(workspace, 'alpha') }, { modelFor: id => modelWithIcon(id, icon) })
+
+        await publishHandler({ ...baseArgs, path: workspace, origin: undefined, sha: undefined })
+
+        const payload = sentPayload()
+        const assets = payload.assets ?? {}
+        const [hash, ...rest] = Object.keys(assets)
+        expect(rest).toEqual([])
+        expect(hash).toMatch(/^[0-9a-f]{64}$/)
+        expect(assets[hash!]).toEqual({ filename: 'logo.svg', bytes: Buffer.from('<svg/>').toString('base64') })
+        const element = (payload.projects['workspace/alpha']!.elements as any).sys
+        expect(element.icon).toBe(`asset://${hash}`)
+        // `links[].url` is arbitrary user text, `file://` there is a legitimate hyperlink
+        expect(element.links[0].url).toBe('file:///home/alice/spec.pdf')
+        expect(logs.info.join('\n')).toMatch(/assets:.*1/)
+      })
+
+      it('sends no assets key at all when no icon is local', async () => {
+        mockWorkspace(
+          { alpha: join(workspace, 'alpha') },
+          { modelFor: id => modelWithIcon(id, 'https://acme.io/logo.svg') },
+        )
+
+        await publishHandler({ ...baseArgs, path: workspace, origin: undefined, sha: undefined })
+
+        expect(Object.keys(sentPayload())).not.toContain('assets')
+        expect(logs.info.join('\n')).not.toMatch(/assets:/)
+      })
+
+      it('fails the publish, without sending a request, when the file is missing', async () => {
+        const icon = pathToFileURL(join(tmp, 'gone.svg')).toString()
+        mockWorkspace({ alpha: join(workspace, 'alpha') }, { modelFor: id => modelWithIcon(id, icon) })
+
+        await expect(publishHandler({ ...baseArgs, path: workspace, origin: undefined, sha: undefined }))
+          .rejects.toThrow(/gone\.svg" does not exist/)
+        expect(fetchMock).not.toHaveBeenCalled()
+      })
+
+      it('--force downgrades a missing file to a warning and keeps the file:// reference', async () => {
+        const icon = pathToFileURL(join(tmp, 'gone.svg')).toString()
+        mockWorkspace({ alpha: join(workspace, 'alpha') }, { modelFor: id => modelWithIcon(id, icon) })
+
+        await publishHandler({ ...baseArgs, force: true, path: workspace, origin: undefined, sha: undefined })
+
+        const payload = sentPayload()
+        expect(Object.keys(payload)).not.toContain('assets')
+        expect((payload.projects['workspace/alpha']!.elements as any).sys.icon).toBe(icon)
+        expect(logs.warn.join('\n')).toContain('gone.svg')
+      })
     })
 
     it('does not retry a 401, and never puts the token into a log line', async () => {
